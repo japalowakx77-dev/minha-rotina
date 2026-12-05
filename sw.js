@@ -1,6 +1,6 @@
 // Service worker: guarda os arquivos do app para abrir sem internet.
 // Os dados da usuária ficam no localStorage e NÃO são apagados em atualizações.
-const CACHE = 'minha-rotina-v3';
+const CACHE = 'minha-rotina-v4';
 const FILES = [
   './', './index.html', './css/style.css', './js/app.js', './js/logic.js', './js/data.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',

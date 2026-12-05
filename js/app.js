@@ -728,7 +728,7 @@ function render() {
   const tab = TABS.find((t) => t[0] === ui.tab) || TABS[0];
   const name = state.settings.userName;
   $('#subtitle').textContent = name ? `Oi, ${name}! 🌷` : longDate(todayLocal());
-  main.replaceChildren(...[tab[3]()].flat().filter(Boolean));
+  main.replaceChildren(...[tab[3]()].flat(Infinity).filter(Boolean));
   const nav = $('#nav');
   nav.replaceChildren(...TABS.map(([id, icon, label]) => h('button', {
     class: 'nav-btn' + (id === ui.tab ? ' sel' : ''), 'aria-current': id === ui.tab ? 'page' : null,
