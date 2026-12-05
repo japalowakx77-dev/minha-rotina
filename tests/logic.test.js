@@ -160,3 +160,39 @@ test('busca sem acento e datas inválidas', () => {
   assert.equal(isValidDate('2026-02-30'), false);
   assert.equal(addDays('2026-12-31', 1), '2027-01-01');
 });
+
+test('A21: avisos só para atividades com horário, nada depois das 19h, datas certas', async () => {
+  const { buildReminders, reminderId } = await import('../js/logic.js');
+  const s = defaultState();
+  const now = new Date(2026, 11, 7, 0, 0, 0); // 07/12 00:00 local
+  const list = buildReminders(s, now, 14);
+  assert.ok(list.length > 0);
+  const hours = new Set(list.map((n) => `${String(n.at.getHours()).padStart(2, '0')}:${String(n.at.getMinutes()).padStart(2, '0')}`));
+  assert.deepEqual([...hours].sort(), ['06:30', '09:30', '12:00', '14:00', '15:30', '18:00', '19:00']);
+  assert.ok(list.every((n) => n.at.getHours() <= 19));
+  // domingo 13/12 tem aviso de preparo às 14h; segunda não
+  assert.ok(list.some((n) => n.at.getDate() === 13 && n.at.getHours() === 14));
+  assert.ok(!list.some((n) => n.at.getDate() === 7 && n.at.getHours() === 14));
+  // café de 07/12 traz o cardápio do dia
+  const cafe = list.find((n) => n.at.getDate() === 7 && n.at.getHours() === 6);
+  assert.match(cafe.body, /Pão francês/);
+  // IDs únicos e inteiros 32 bits
+  const ids = list.map((n) => n.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ids.every((id) => Number.isInteger(id) && id > 0 && id < 2 ** 31));
+  assert.equal(reminderId('2026-12-07', 0), reminderId('2026-12-07', 0));
+  // horários já passados não são agendados
+  const later = buildReminders(s, new Date(2026, 11, 7, 13, 0, 0), 1);
+  assert.ok(later.every((n) => n.at.getHours() >= 15));
+  // esconder detalhes
+  s.settings.reminders.hideDetails = true;
+  const hidden = buildReminders(s, now, 1);
+  assert.ok(hidden.every((n) => n.title === 'Minha rotina' && !/Pão francês/.test(n.body)));
+  // antes do início não há avisos de cardápio
+  assert.equal(buildReminders(defaultState(), new Date(2026, 11, 5, 12), 2).length, 0);
+  // desligar o aviso de uma atividade
+  const s2 = defaultState();
+  const tasks = seedDay(0).map((t) => (t.id === 'cafe' ? { ...t, reminder: false } : t));
+  s2.templates[0] = tasks;
+  assert.ok(!buildReminders(s2, now, 1).some((n) => n.at.getHours() === 6));
+});

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Minha rotina</string>
+    <string name="title_activity_main">Minha rotina</string>
+    <string name="package_name">io.github.japalowakx77dev.minharotina</string>
+    <string name="custom_url_scheme">io.github.japalowakx77dev.minharotina</string>
+</resources>

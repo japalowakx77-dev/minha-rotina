@@ -1,0 +1,14 @@
+{
+  "appId": "io.github.japalowakx77dev.minharotina",
+  "appName": "Minha rotina",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#fffdfb"
+  },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_rotina",
+      "iconColor": "#7A5A96"
+    }
+  }
+}

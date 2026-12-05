@@ -7,6 +7,29 @@ import {
   diffDays, weekdayMon, mondayOf, todayLocal, dowName, dowShort, ddmm, longDate, waterLiters,
   newId, parseBRL, fmtBRL, norm, validateBackup, isValidDate,
 } from './logic.js';
+import {
+  isNative, syncReminders, permissionStatus, requestPermission, openExactAlarmSettings,
+  testReminder, onResume, shareBackup,
+} from './native.js';
+
+const NATIVE = isNative();
+const APK_URL = 'https://github.com/japalowakx77-dev/minha-rotina/releases/latest/download/minha-rotina.apk';
+let reminderInfo = null; // { display, exact, count }
+let syncTimer = null;
+function scheduleSync(delay = 1200) {
+  if (!NATIVE) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    try {
+      const r = await syncReminders(state);
+      reminderInfo = { ...(reminderInfo || {}), count: r.count ?? 0, reason: r.reason || null, exact: r.exact };
+    } catch (e) {
+      console.warn('avisos', e);
+      reminderInfo = { ...(reminderInfo || {}), reason: 'erro' };
+    }
+    if (ui.tab === 'dados') render();
+  }, delay);
+}
 
 // ---------------------------------------------------------------- estado
 let state = load();
@@ -39,6 +62,7 @@ function save(msg) {
     if (back === null) throw new Error('não gravou');
     storageOk = true;
     if (msg) toast(msg);
+    scheduleSync();
     return true;
   } catch (e) {
     storageOk = false;
@@ -207,6 +231,16 @@ function renderHoje() {
   const isToday = date === today;
   const { tasks, source, ci } = tasksFor(state, date);
   const wrap = [];
+
+  const rem = state.settings.reminders || {};
+  if (NATIVE && !rem.enabled && !rem.asked) {
+    wrap.push(h('section', { class: 'card c-water' },
+      h('h2', null, '🔔 Quer receber avisos nos horários?'),
+      h('p', { class: 'small' }, 'O celular avisa no café, nos lanches, no almoço, às 18h e às 19h, mesmo com o app fechado. Dá para mudar depois na aba Dados.'),
+      h('div', { class: 'row wrap' },
+        h('button', { class: 'btn primary', onclick: () => enableReminders() }, 'Ligar avisos'),
+        h('button', { class: 'btn ghost', onclick: () => { state.settings.reminders = { ...rem, asked: true }; save(); render(); } }, 'Agora não'))));
+  }
 
   // Navegação de dia
   const mon = mondayOf(date);
@@ -511,10 +545,76 @@ function download(filename, text) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-function exportBackup() {
+async function exportBackup() {
   const payload = { app: 'minha-rotina', exportedAt: new Date().toISOString(), state };
-  download(`minha-rotina-backup-${todayLocal()}.json`, JSON.stringify(payload, null, 2));
+  const name = `minha-rotina-backup-${todayLocal()}.json`;
+  const text = JSON.stringify(payload, null, 2);
+  if (NATIVE) {
+    try { await shareBackup(name, text); } catch (e) { console.warn(e); toast('Não foi possível gerar a cópia. Tente de novo.', true); }
+    return;
+  }
+  download(name, text);
   toast('Cópia de segurança baixada.');
+}
+
+async function enableReminders() {
+  const display = await requestPermission();
+  if (display !== 'granted') {
+    toast('O celular não deu permissão de notificação. Libere em Configurações > Apps > Minha rotina > Notificações.', true);
+    reminderInfo = await permissionStatus();
+    render();
+    return;
+  }
+  state.settings.reminders = { ...state.settings.reminders, enabled: true, asked: true };
+  save('Avisos ligados.');
+  reminderInfo = await permissionStatus();
+  if (reminderInfo && reminderInfo.exact !== 'granted') {
+    const ok = await confirmDialog('Avisos na hora exata',
+      'Para os avisos chegarem exatamente no horário, o Android pede uma permissão de "Alarmes e lembretes". Sem ela, os avisos podem atrasar alguns minutos. Quer abrir essa configuração agora?',
+      'Abrir configuração');
+    if (ok) await openExactAlarmSettings();
+  }
+  render();
+}
+
+function remindersCard() {
+  const r = state.settings.reminders || {};
+  if (!NATIVE) {
+    return h('section', { class: 'card c-cook' },
+      h('h2', null, '🔔 Avisos nos horários'),
+      h('p', { class: 'small' }, 'Os avisos funcionam no app Android do Minha rotina. Baixe e instale o arquivo abaixo no celular.'),
+      h('a', { class: 'btn primary', href: APK_URL }, '⬇️ Baixar app Android'),
+      h('p', { class: 'muted small' }, 'Depois de baixar, abra o arquivo. Se o celular pedir, permita "instalar apps desta fonte".'));
+  }
+  const info = reminderInfo || {};
+  const status = !r.enabled ? 'Desligados.'
+    : info.reason === 'permission' ? '⚠️ Sem permissão de notificação. Libere em Configurações > Apps > Minha rotina > Notificações.'
+      : info.reason === 'erro' ? '⚠️ Não foi possível agendar os avisos. Feche e abra o app de novo.'
+        : `Ligados: ${info.count ?? '…'} avisos agendados para os próximos 14 dias.`;
+  return h('section', { class: 'card c-cook' },
+    h('h2', null, '🔔 Avisos nos horários'),
+    h('p', { class: 'small' }, 'O celular avisa nas atividades com horário (café, lanches, almoço, preparo de domingo, 18h e 19h), mesmo com o app fechado. Passeio e jantar não têm hora fixa, então não avisam.'),
+    h('p', { class: 'pill' }, status),
+    h('label', { class: 'radio' },
+      h('input', { type: 'checkbox', checked: !!r.enabled, onchange: async (e) => {
+        if (e.target.checked) { await enableReminders(); return; }
+        state.settings.reminders = { ...r, enabled: false };
+        save('Avisos desligados.'); render();
+      } }), 'Ligar avisos'),
+    h('label', { class: 'radio' },
+      h('input', { type: 'checkbox', checked: !!r.hideDetails, onchange: (e) => {
+        state.settings.reminders = { ...r, hideDetails: e.target.checked }; save(); render();
+      } }), 'Esconder detalhes na tela bloqueada'),
+    r.enabled && info.exact && info.exact !== 'granted'
+      ? h('div', { class: 'note c-family small' }, 'Os avisos podem atrasar alguns minutos. ',
+        h('button', { class: 'link-btn', onclick: () => openExactAlarmSettings() }, 'Permitir horário exato'))
+      : null,
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'btn small', onclick: async () => {
+        if ((await requestPermission()) !== 'granted') { toast('Sem permissão de notificação.', true); return; }
+        await testReminder(); toast('Aviso de teste em 10 segundos. Pode bloquear a tela.');
+      } }, 'Testar aviso')),
+    h('p', { class: 'muted small' }, 'Para desligar o aviso de uma atividade, edite o dia e desmarque "Avisar no horário".'));
 }
 function importBackup(file) {
   if (!file) return;
@@ -559,22 +659,25 @@ function renderDados() {
       h('p', { class: 'muted small' }, 'Mudar o início não move as marcações já feitas: elas ficam guardadas na data real.'),
       h('button', { class: 'btn primary', type: 'submit' }, 'Salvar ajustes')),
 
+    remindersCard(),
+
     h('section', { class: 'card c-water' },
       h('h2', null, '💾 Cópia de segurança'),
-      h('p', { class: 'small' }, 'Seus dados ficam só neste aparelho. Eles podem ser apagados se você limpar os dados do navegador ou trocar de celular. Baixe uma cópia de vez em quando (por exemplo, todo domingo).'),
+      h('p', { class: 'small' }, NATIVE
+        ? 'Seus dados ficam só neste celular. Se desinstalar o app ou trocar de celular, eles se perdem. Guarde uma cópia de vez em quando (por exemplo, todo domingo) no Drive, no WhatsApp ou no e-mail.'
+        : 'Seus dados ficam só neste aparelho. Eles podem ser apagados se você limpar os dados do navegador ou trocar de celular. Baixe uma cópia de vez em quando (por exemplo, todo domingo).'),
+      h('p', { class: 'muted small' }, 'O app Android e o site guardam dados separados. Para passar de um para o outro, use "Baixar cópia" em um e "Restaurar cópia" no outro.'),
       h('div', { class: 'row wrap' },
-        h('button', { class: 'btn primary', onclick: exportBackup }, '⬇️ Baixar cópia'),
+        h('button', { class: 'btn primary', onclick: exportBackup }, NATIVE ? '📤 Guardar cópia' : '⬇️ Baixar cópia'),
         h('label', { class: 'btn' }, '⬆️ Restaurar cópia',
           h('input', { type: 'file', accept: 'application/json,.json', class: 'visually-hidden', onchange: (e) => { importBackup(e.target.files[0]); e.target.value = ''; } })))),
 
-    h('section', { class: 'card c-cook' },
-      h('h2', null, '📲 Instalar no celular'),
+    NATIVE ? null : h('section', { class: 'card c-cook' },
+      h('h2', null, '📲 Usar o site como app'),
       h('ol', { class: 'small' },
         h('li', null, 'Abra este site no Chrome do Android.'),
         h('li', null, 'Toque no menu ⋮ e em "Adicionar à tela inicial" ou "Instalar app".'),
-        h('li', null, 'Depois do primeiro acesso, o app abre mesmo sem internet.')),
-      h('h3', null, '🔔 Lembretes'),
-      h('p', { class: 'small' }, 'Esta versão ainda não envia notificações sozinha. Para ser avisada nos horários, crie alarmes no relógio do celular: 6h30, 9h30, 12h, 15h30, 18h e 19h. Não há nenhum alarme depois das 19h.')),
+        h('li', null, 'O site não manda avisos. Para receber avisos, use o app Android acima.'))),
 
     h('section', { class: 'card c-family' },
       h('h2', null, '↩️ Restaurar'),
@@ -671,6 +774,7 @@ function editDay(date) {
         category: f.cat.value,
         optional: f.optional.checked,
         info: f.info.checked,
+        reminder: f.reminder.checked,
         trigger: kind === 'time' ? { kind: 'time', time: f.time.value } : { kind: 'event', label: (f.label.value.trim() || 'Flexível').slice(0, 80) },
         recipeIds: [...sel],
       };
@@ -689,6 +793,7 @@ function editDay(date) {
       h('label', { class: 'field' }, 'Categoria', h('select', { name: 'cat' }, Object.entries(CATEGORIES).map(([k, c]) => h('option', { value: k, selected: t.category === k }, `${c.icon} ${c.label}`)))),
       h('label', { class: 'radio' }, h('input', { type: 'checkbox', name: 'optional', checked: !!t.optional }), 'Opcional'),
       h('label', { class: 'radio' }, h('input', { type: 'checkbox', name: 'info', checked: !!t.info }), 'Só informativo (sem quadradinho para marcar)'),
+      h('label', { class: 'radio' }, h('input', { type: 'checkbox', name: 'reminder', checked: t.reminder !== false }), 'Avisar no horário (só no app Android, só para atividades com horário)'),
       h('details', { class: 'recipes-pick', open: sel.size > 0 },
         h('summary', null, `Receitas ligadas (${sel.size})`),
         h('div', { class: 'pick-list' }, RECIPES.map((r) => h('label', { class: 'radio small' },
@@ -749,7 +854,20 @@ const initial = location.hash.slice(1);
 if (TABS.some((t) => t[0] === initial)) ui.tab = initial;
 render();
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if (NATIVE) {
+  document.documentElement.classList.add('native');
+  (async () => {
+    reminderInfo = await permissionStatus().catch(() => null);
+    scheduleSync(300);
+    render();
+  })();
+  onResume(() => {
+    const t = todayLocal();
+    if (t !== lastToday) { if (ui.date === lastToday) ui.date = t; lastToday = t; }
+    scheduleSync(300);
+    render();
+  });
+} else if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 

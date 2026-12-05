@@ -50,7 +50,7 @@ export function prepDate(start, cycleIndex, weekIndex) {
 export function defaultState() {
   return {
     schemaVersion: SCHEMA_VERSION,
-    settings: { startDate: DEFAULT_START, walkMin: DEFAULT_WALK_MIN, babyName: '', userName: '' },
+    settings: { startDate: DEFAULT_START, walkMin: DEFAULT_WALK_MIN, babyName: '', userName: '', reminders: { enabled: false, hideDetails: false } },
     templates: {},   // cycleDay -> tasks (edições "repetir a cada 14 dias")
     overrides: {},   // date -> tasks (edições "somente nesta data")
     checks: {},      // date -> { taskId: true }
@@ -169,11 +169,48 @@ export function validateBackup(obj) {
   return { ok: true, errors: [], summary };
 }
 
+// ---------- Avisos (lembretes) ----------
+// Monta a lista de avisos dos próximos `days` dias para atividades com horário.
+// Atividades sem hora fixa (soneca, jantar) não geram aviso. reminder === false desliga uma atividade.
+export function buildReminders(state, now, days = 14) {
+  const out = [];
+  const settings = state.settings;
+  const hide = !!(settings.reminders && settings.reminders.hideDetails);
+  const today = todayLocal(now);
+  for (let i = 0; i < days; i++) {
+    const date = addDays(today, i);
+    const { tasks, source } = tasksFor(state, date);
+    if (source === 'before') continue;
+    tasks.forEach((t, idx) => {
+      if (t.trigger.kind !== 'time' || t.reminder === false) return;
+      const [hh, mm] = t.trigger.time.split(':').map(Number);
+      const [y, m, d] = date.split('-').map(Number);
+      const at = new Date(y, m - 1, d, hh, mm, 0, 0);
+      if (at.getTime() <= now.getTime() + 30000) return;
+      const icon = (CATEGORIES[t.category] || {}).icon || '🌷';
+      const title = fillText(t.title, settings);
+      const desc = fillText(t.description, settings);
+      out.push({
+        id: reminderId(date, idx),
+        at,
+        title: hide ? 'Minha rotina' : `${icon} ${title}`,
+        body: hide ? title : (desc || title),
+      });
+    });
+  }
+  return out;
+}
+// ID inteiro estável por data + posição (cabe em 32 bits).
+export function reminderId(date, idx) {
+  return diffDays(date, '2024-01-01') * 100 + idx + 1;
+}
+
 // Completa um estado importado/carregado com campos padrão ausentes.
 export function normalizeState(s) {
   const d = defaultState();
   const out = { ...d, ...s };
   out.settings = { ...d.settings, ...(s.settings || {}) };
+  out.settings.reminders = { ...d.settings.reminders, ...((s.settings && s.settings.reminders) || {}) };
   out.shopping = { ...d.shopping, ...(s.shopping || {}) };
   for (const k of ['templates', 'overrides', 'checks', 'water', 'freezer']) out[k] = s[k] && typeof s[k] === 'object' ? s[k] : {};
   out.expenses = Array.isArray(s.expenses) ? s.expenses : [];

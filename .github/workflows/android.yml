@@ -1,0 +1,97 @@
+name: App Android
+
+on:
+  push:
+    paths:
+      - 'index.html'
+      - 'css/**'
+      - 'js/**'
+      - 'icons/**'
+      - 'android/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.json'
+      - 'scripts/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_B64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Testes das regras
+        run: npm test
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Copiar o site para o app
+        run: |
+          npm run build:www
+          npx cap sync android
+
+      - name: Preparar a chave de assinatura
+        if: env.HAS_KEY == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/rotina.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/rotina.keystore" >> "$GITHUB_ENV"
+
+      - name: Gerar APK assinado
+        if: env.HAS_KEY == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: rotina
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../minha-rotina.apk
+
+      - name: Gerar APK de teste (sem a chave, não é publicado)
+        if: env.HAS_KEY != 'true'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../minha-rotina.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minha-rotina-apk
+          path: minha-rotina.apk
+
+      - name: Publicar para download
+        if: env.HAS_KEY == 'true' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: app-v${{ github.run_number }}
+          name: Minha rotina ${{ github.run_number }}
+          make_latest: true
+          files: minha-rotina.apk
+          body: |
+            Baixe o arquivo **minha-rotina.apk** abaixo no celular Android e abra para instalar.
+            Se já tem o app, instalar por cima atualiza sem perder os dados.
