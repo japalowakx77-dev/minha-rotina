@@ -208,3 +208,26 @@ fieldset.scope legend { font-weight: 700; font-size: .9rem; padding: 0 4px; }
 .toast.error { background: var(--danger); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
 @media (max-width: 380px) { .grid2 { grid-template-columns: 1fr; } .nav-btn { font-size: .66rem; } }
+
+/* v2: 7 abas, estoque do freezer, peso */
+.nav { grid-template-columns: repeat(7, 1fr); }
+.nav-btn { font-size: .68rem; }
+.nav-btn .nav-icon { font-size: 1.2rem; }
+.left { text-align: left; }
+.stock-list { list-style: none; margin: 6px 0; padding: 0; }
+.stock-list li { display: flex; align-items: center; gap: 4px; border-top: 1px dashed #b9d7ee; min-height: 48px; }
+.stock-list .count { min-width: 28px; text-align: center; font-size: 1.1rem; }
+.icon-btn.round { background: #fff; border-radius: 50%; font-size: 1.3rem; font-weight: 700; color: var(--lilac-strong); border: 1px solid var(--border); }
+.add-stock select { flex: 1; min-width: 180px; border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px; min-height: 44px; background: #fff; }
+.title-btn { font-weight: 700; color: var(--text); text-align: left; padding: 0; min-height: 32px; }
+.weight-hero .hero-num { font-size: 2.4rem; font-weight: 800; color: var(--lilac-strong); line-height: 1.1; margin: 2px 0 8px; }
+.chart { width: 100%; height: auto; display: block; }
+.chart .grid { stroke: #ece6f1; stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 10px; }
+.chart .line { fill: none; stroke: var(--lilac-strong); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .goal { stroke: #a99bb5; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.chart .dot { fill: var(--lilac-strong); stroke: #fff; stroke-width: 2; }
+.chart .hit { fill: transparent; cursor: pointer; }
+.chart .pt:focus { outline: none; }
+.chart .pt:focus .dot, .chart .pt:hover .dot { r: 6; }
+.chart-tip { margin: 4px 0 0; color: var(--muted); }

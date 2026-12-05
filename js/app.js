@@ -6,6 +6,7 @@ import {
   STORAGE_KEY, defaultState, normalizeState, tasksFor, fillText, cycleInfo, prepDate, addDays,
   diffDays, weekdayMon, mondayOf, todayLocal, dowName, dowShort, ddmm, longDate, waterLiters,
   newId, parseBRL, fmtBRL, norm, validateBackup, isValidDate,
+  weightSummary, parseKg, fmtKg, applyOpsToAllDays, taskPatch,
 } from './logic.js';
 import {
   isNative, syncReminders, permissionStatus, requestPermission, openExactAlarmSettings,
@@ -140,26 +141,100 @@ function confirmDialog(title, text, okLabel = 'Confirmar', danger = false) {
 }
 
 // ---------------------------------------------------------------- receitas
-const recipeById = Object.fromEntries(RECIPES.map((r) => [r.id, r]));
+const BASE_IDS = new Set(RECIPES.map((r) => r.id));
+function allRecipes() {
+  return RECIPES.map((r) => state.recipeOverrides[r.id] || r).concat(state.customRecipes || []);
+}
+function getRecipe(id) {
+  if (state.recipeOverrides[id]) return state.recipeOverrides[id];
+  return RECIPES.find((r) => r.id === id) || (state.customRecipes || []).find((r) => r.id === id) || null;
+}
+const isFreezable = (r) => r && (r.group === 'salgado' || r.group === 'doce' || r.group === 'refeicao' || r.freezable);
 
 function recipeView(r) {
+  const custom = !BASE_IDS.has(r.id);
+  const edited = !custom && !!state.recipeOverrides[r.id];
   return h('article', { class: 'recipe' },
-    h('p', { class: 'muted' }, `${RECIPE_GROUP_LABEL[r.group] || ''} · Rende: ${r.yieldText}`),
-    h('h3', null, 'Ingredientes'),
+    h('p', { class: 'muted' }, `${RECIPE_GROUP_LABEL[r.group] || ''}${r.yieldText ? ' · Rende: ' + r.yieldText : ''}${custom ? ' · minha receita' : ''}${edited ? ' · editada' : ''}`),
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'chip-btn', onclick: () => recipeForm(r) }, '✏️ Editar'),
+      (state.stock[r.id] || 0) > 0 ? h('span', { class: 'pill' }, `❄️ ${state.stock[r.id]} no freezer`) : null,
+      custom ? h('button', { class: 'chip-btn', onclick: async () => {
+        if (!(await confirmDialog('Apagar receita', `Apagar "${r.title}"? As atividades ligadas a ela perdem o link.`, 'Apagar', true))) return;
+        state.customRecipes = state.customRecipes.filter((x) => x.id !== r.id);
+        delete state.stock[r.id];
+        save('Receita apagada.'); closeModal(); render();
+      } }, '🗑 Apagar') : null,
+      edited ? h('button', { class: 'chip-btn', onclick: async () => {
+        if (!(await confirmDialog('Voltar ao original', `Desfazer suas mudanças em "${r.title}"?`, 'Voltar ao original'))) return;
+        delete state.recipeOverrides[r.id]; save('Receita original restaurada.'); closeModal(); render();
+      } }, '↩️ Original') : null),
+    r.ingredients.length ? h('h3', null, 'Ingredientes') : null,
     h('ul', null, r.ingredients.map((i) => h('li', null, i))),
-    h('h3', null, 'Modo de preparo'),
+    r.steps.length ? h('h3', null, 'Modo de preparo') : null,
     h('ol', null, r.steps.map((i) => h('li', null, i))),
-    r.freezer ? h('div', { class: 'note c-prep' }, h('strong', null, '❄️ Conservação: '), r.freezer) : null,
+    r.freezer ?h('div', { class: 'note c-prep' }, h('strong', null, '❄️ Conservação: '), r.freezer) : null,
     r.reheat ? h('div', { class: 'note c-water' }, h('strong', null, '🔥 Descongelar/aquecer: '), r.reheat) : null,
     r.notes ? h('div', { class: 'note c-family' }, h('strong', null, '💡 Atenção: '), r.notes) : null,
   );
 }
 function openRecipes(ids) {
-  const list = ids.map((id) => recipeById[id]).filter(Boolean);
-  if (!list.length) return;
+  const list = ids.map((id) => getRecipe(id)).filter(Boolean);
+  if (!list.length) { toast('Essa receita foi apagada.', true); return; }
   if (list.length === 1) { openModal(list[0].title, recipeView(list[0])); return; }
   openModal('Receitas', list.map((r) => h('section', { class: 'recipe-block' }, h('h2', { class: 'recipe-title' }, r.title), recipeView(r))));
 }
+
+function recipeForm(recipe) {
+  const isNew = !recipe;
+  const r = recipe || { id: newId('C'), title: '', group: 'salgado', yieldText: '', ingredients: [], steps: [], freezer: '', reheat: '', notes: '' };
+  const form = h('form', { class: 'task-form', onsubmit: (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const lines = (v) => v.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 80).map((x) => x.slice(0, 1000));
+    const nr = {
+      ...r,
+      title: f.title.value.trim().slice(0, 200),
+      group: f.group.value,
+      yieldText: f.yield.value.trim().slice(0, 100),
+      ingredients: lines(f.ingr.value),
+      steps: lines(f.steps.value),
+      freezer: f.freezer.value.trim().slice(0, 1000),
+      reheat: f.reheat.value.trim().slice(0, 1000),
+      notes: f.notes.value.trim().slice(0, 1000),
+    };
+    if (!nr.title) { toast('Dê um nome para a receita.', true); return; }
+    if (BASE_IDS.has(nr.id)) state.recipeOverrides[nr.id] = nr;
+    else if (isNew) state.customRecipes = [...(state.customRecipes || []), nr];
+    else state.customRecipes = state.customRecipes.map((x) => (x.id === nr.id ? nr : x));
+    if (save(isNew ? 'Receita criada.' : 'Receita salva.')) { closeModal(); render(); }
+  } },
+    h('label', { class: 'field' }, 'Nome', h('input', { name: 'title', type: 'text', required: true, maxlength: '200', value: r.title })),
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, 'Tipo', h('select', { name: 'group' }, Object.entries(RECIPE_GROUP_LABEL).map(([k, v]) => h('option', { value: k, selected: r.group === k }, v)))),
+      h('label', { class: 'field' }, 'Rende', h('input', { name: 'yield', type: 'text', maxlength: '100', placeholder: 'Ex.: 8 unidades', value: r.yieldText }))),
+    h('label', { class: 'field' }, 'Ingredientes (um por linha)', h('textarea', { name: 'ingr', rows: '6' }, r.ingredients.join('\n'))),
+    h('label', { class: 'field' }, 'Modo de preparo (um passo por linha)', h('textarea', { name: 'steps', rows: '6' }, r.steps.join('\n'))),
+    h('label', { class: 'field' }, 'Como congelar ou guardar (opcional)', h('textarea', { name: 'freezer', rows: '2' }, r.freezer || '')),
+    h('label', { class: 'field' }, 'Como descongelar ou aquecer (opcional)', h('textarea', { name: 'reheat', rows: '2' }, r.reheat || '')),
+    h('label', { class: 'field' }, 'Observações (opcional)', h('textarea', { name: 'notes', rows: '2' }, r.notes || '')),
+    h('div', { class: 'row end sticky-actions' },
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => closeModal() }, 'Cancelar'),
+      h('button', { class: 'btn primary', type: 'submit' }, isNew ? 'Criar receita' : 'Salvar')));
+  openModal(isNew ? 'Nova receita' : `Editar: ${r.title}`, form, { wide: true });
+}
+
+// ---------------------------------------------------------------- freezer: estoque
+function changeStock(id, delta) {
+  const cur = state.stock[id] || 0;
+  const next = Math.max(0, Math.min(999, cur + delta));
+  if (next === cur) return false;
+  if (next) state.stock[id] = next; else delete state.stock[id];
+  state.stockLog = [...(state.stockLog || []).slice(-300), { date: todayLocal(), recipeId: id, delta: next - cur }];
+  save();
+  return true;
+}
+function stockCount() { return Object.values(state.stock || {}).reduce((a, b) => a + b, 0); }
 
 // ---------------------------------------------------------------- tarefas
 function triggerLabel(t) {
@@ -182,6 +257,16 @@ function taskItem(date, t, compact = false) {
   const actions = [];
   if (t.recipeIds && t.recipeIds.length) {
     actions.push(h('button', { class: 'chip-btn', onclick: () => openRecipes(t.recipeIds) }, '📖 Ver receita'));
+    if (t.category === 'food') {
+      for (const rid of t.recipeIds) {
+        const n = state.stock[rid] || 0;
+        const r = getRecipe(rid);
+        if (!n || !r) continue;
+        actions.push(h('button', { class: 'chip-btn', 'aria-label': `Tirar 1 ${r.title} do freezer, sobram ${n - 1}`, onclick: () => {
+          changeStock(rid, -1); toast(`Tirou 1 ${r.title}. Restam ${n - 1} no freezer.`); render();
+        } }, `❄️ Tirar 1 do freezer (${n})`));
+      }
+    }
   }
   if (t.special === 'prep') {
     actions.push(h('button', { class: 'chip-btn', onclick: () => { ui.freezerKey = null; ui.freezerDate = date; go('freezer'); } }, '❄️ Abrir freezer'));
@@ -287,7 +372,9 @@ function renderHoje() {
     wrap.push(h('p', { class: 'note c-shop small' }, '✏️ Este dia tem uma alteração só para esta data.'));
   }
   wrap.push(h('ul', { class: 'tasks' }, tasks.map((t) => taskItem(date, t))));
-  wrap.push(h('div', { class: 'row center' }, h('button', { class: 'btn', onclick: () => editDay(date) }, '✏️ Editar dia')));
+  wrap.push(h('div', { class: 'row center wrap' },
+    h('button', { class: 'btn', onclick: () => editDay(date) }, '✏️ Editar dia'),
+    h('button', { class: 'btn', onclick: () => editDay(date, 'all') }, '🗓️ Editar rotina de todos os dias')));
   wrap.push(waterCard(date));
   wrap.push(h('p', { class: 'muted small center' }, 'Os horários são referências. Um dia diferente do planejado não é falha. 💗'));
   return wrap;
@@ -331,21 +418,6 @@ function renderSemana() {
 }
 
 // ---------------------------------------------------------------- FREEZER
-function freezerSessions() {
-  // lista de sessões (preparo) ao redor de hoje
-  const start = state.settings.startDate;
-  const today = todayLocal();
-  const ci = cycleInfo(today, start);
-  const baseCycle = ci ? ci.cycleIndex : 0;
-  const out = [];
-  for (let c = Math.max(0, baseCycle - 1); c <= baseCycle + 1; c++) {
-    for (let w = 0; w < 2; w++) {
-      const p = prepDate(start, c, w);
-      out.push({ key: p, cycleIndex: c, weekIndex: w, prep: p, from: addDays(p, 1), to: addDays(p, 7) });
-    }
-  }
-  return out;
-}
 function defaultFreezerKey(refDate) {
   // No domingo de preparo (ou antes do início), mostrar a semana que vai começar; nos outros dias, a semana em curso.
   const start = state.settings.startDate;
@@ -353,61 +425,122 @@ function defaultFreezerKey(refDate) {
   if (!ci) return addDays(start, -1);
   return addDays(refDate, -weekdayMon(refDate) - 1 + (weekdayMon(refDate) === 6 ? 7 : 0));
 }
+function weekPlan(prep) {
+  if (state.freezerPlans[prep]) return state.freezerPlans[prep];
+  const ci = cycleInfo(addDays(prep, 1), state.settings.startDate);
+  const g = FREEZER_GROUPS[ci ? ci.weekIndex : 0];
+  return [...g.savory, ...g.sweet];
+}
+function recipeSelect(name, filter, placeholder) {
+  return h('select', { name, 'aria-label': placeholder },
+    h('option', { value: '' }, placeholder),
+    Object.entries(RECIPE_GROUP_LABEL).map(([g, label]) => {
+      const list = allRecipes().filter((r) => r.group === g && filter(r));
+      return list.length ? h('optgroup', { label }, list.map((r) => h('option', { value: r.id }, r.title))) : null;
+    }));
+}
 function renderFreezer() {
-  const sessions = freezerSessions();
   if (!ui.freezerKey) ui.freezerKey = defaultFreezerKey(ui.freezerDate || todayLocal());
-  let cur = sessions.find((s) => s.key === ui.freezerKey);
-  if (!cur) {
-    const p = ui.freezerKey;
-    const ci = cycleInfo(addDays(p, 1), state.settings.startDate) || { cycleIndex: 0, weekIndex: 0 };
-    cur = { key: p, cycleIndex: ci.cycleIndex, weekIndex: ci.weekIndex, prep: p, from: addDays(p, 1), to: addDays(p, 7) };
-    sessions.push(cur);
-    sessions.sort((a, b) => (a.key < b.key ? -1 : 1));
-  }
-  const group = FREEZER_GROUPS[cur.weekIndex];
-  const log = state.freezer[cur.key] || {};
-  const setLog = (rid, patch) => {
-    const entry = { ...(log[rid] || {}), ...patch };
-    state.freezer[cur.key] = { ...log, [rid]: entry };
-    save(); render();
-  };
+  ui.freezerDate = null;
+  const prep = ui.freezerKey;
+  const from = addDays(prep, 1), to = addDays(prep, 7);
+  const ci = cycleInfo(from, state.settings.startDate);
+  const plan = weekPlan(prep).filter((id) => getRecipe(id));
+  const custom = !!state.freezerPlans[prep];
+  const log = state.freezer[prep] || {};
+  const setPlan = (ids) => { state.freezerPlans[prep] = ids; save(); render(); };
+
+  // --- estoque
+  const stockIds = Object.keys(state.stock || {}).filter((id) => state.stock[id] > 0 && getRecipe(id))
+    .sort((a, b) => getRecipe(a).title.localeCompare(getRecipe(b).title, 'pt-BR'));
+  const stockSection = h('section', { class: 'card c-water' },
+    h('div', { class: 'row between' }, h('h2', null, '🧊 No meu freezer agora'), h('strong', null, `${stockCount()} porções`)),
+    stockIds.length
+      ? h('ul', { class: 'stock-list' }, stockIds.map((id) => {
+        const r = getRecipe(id); const n = state.stock[id];
+        return h('li', null,
+          h('button', { class: 'link-btn grow left', onclick: () => openRecipes([id]) }, r.title),
+          h('button', { class: 'icon-btn round', 'aria-label': `Tirar 1 ${r.title}`, onclick: () => { changeStock(id, -1); render(); } }, '−'),
+          h('strong', { class: 'count', 'aria-live': 'polite' }, String(n)),
+          h('button', { class: 'icon-btn round', 'aria-label': `Pôr mais 1 ${r.title}`, onclick: () => { changeStock(id, 1); render(); } }, '+'));
+      }))
+      : h('p', { class: 'small muted' }, 'Vazio por enquanto. Depois de preparar, toque em "Guardar no freezer" na receita ou adicione abaixo.'),
+    h('form', { class: 'row wrap add-stock', onsubmit: (ev) => {
+      ev.preventDefault();
+      const f = ev.target; const id = f.rid.value; const q = parseInt(f.qty.value, 10);
+      if (!id) { toast('Escolha a receita.', true); return; }
+      if (!(q >= 1 && q <= 99)) { toast('Quantidade de 1 a 99.', true); return; }
+      changeStock(id, q); toast(`${q} porção(ões) de ${getRecipe(id).title} no freezer.`); render();
+    } },
+      recipeSelect('rid', () => true, 'Adicionar ao freezer…'),
+      h('input', { name: 'qty', type: 'number', min: '1', max: '99', value: '1', inputmode: 'numeric', class: 'num', 'aria-label': 'Quantidade' }),
+      h('button', { class: 'btn small primary', type: 'submit' }, '+ Guardar')));
+
+  // --- plano da semana
   const item = (rid) => {
-    const r = recipeById[rid];
+    const r = getRecipe(rid);
     const e = log[rid] || {};
-    const cbId = `fz-${cur.key}-${rid}`;
+    const qtyId = `q-${prep}-${rid}`;
     return h('li', { class: 'task c-prep' + (e.done ? ' done' : '') },
-      h('input', { type: 'checkbox', class: 'check', id: cbId, checked: !!e.done, onchange: (ev) => setLog(rid, { done: ev.target.checked }) }),
+      h('span', { class: 'check-placeholder', 'aria-hidden': 'true' }, e.done ? '✅' : (r.group === 'doce' ? '🍫' : '🥟')),
       h('div', { class: 'task-main' },
-        h('label', { for: cbId, class: 'title' }, r.title),
-        h('p', { class: 'desc' }, `Rende ${r.yieldText}. ${r.freezer}`),
-        h('p', { class: 'desc' }, `🔥 ${r.reheat}`),
+        h('button', { class: 'link-btn title-btn', onclick: () => openRecipes([rid]) }, r.title),
+        h('p', { class: 'desc' }, [r.yieldText ? `Rende ${r.yieldText}.` : '', r.freezer || ''].filter(Boolean).join(' ')),
+        r.reheat ? h('p', { class: 'desc' }, `🔥 ${r.reheat}`) : null,
+        e.done ? h('p', { class: 'small' }, `✔ Preparado: ${e.portions || 0} porção(ões) guardadas.`) : null,
         h('div', { class: 'row wrap actions' },
-          h('label', { class: 'small' }, 'Porções congeladas ',
-            h('input', { type: 'number', min: '0', max: '99', inputmode: 'numeric', class: 'num', value: e.portions ?? '',
-              onchange: (ev) => { const v = ev.target.value === '' ? null : Math.max(0, Math.min(99, parseInt(ev.target.value, 10) || 0)); setLog(rid, { portions: v }); } })),
-          h('button', { class: 'chip-btn', onclick: () => openRecipes([rid]) }, '📖 Ver receita'))));
+          h('label', { class: 'small', for: qtyId }, 'Porções'),
+          h('input', { id: qtyId, type: 'number', min: '1', max: '99', inputmode: 'numeric', class: 'num', value: '4' }),
+          h('button', { class: 'chip-btn', onclick: () => {
+            const q = parseInt(document.getElementById(qtyId).value, 10);
+            if (!(q >= 1 && q <= 99)) { toast('Quantidade de 1 a 99.', true); return; }
+            changeStock(rid, q);
+            state.freezer[prep] = { ...log, [rid]: { done: true, portions: (e.portions || 0) + q } };
+            save(`${q} porção(ões) de ${r.title} no freezer.`); render();
+          } }, '❄️ Guardar no freezer'),
+          h('button', { class: 'icon-btn', 'aria-label': `Tirar ${r.title} do plano`, onclick: () => setPlan(plan.filter((x) => x !== rid)) }, '🗑'))));
   };
+  const savory = plan.filter((id) => getRecipe(id).group !== 'doce');
+  const sweet = plan.filter((id) => getRecipe(id).group === 'doce');
+
   return [
-    h('section', { class: 'card c-prep' },
-      h('h2', null, '🍪 Preparo semanal'),
-      h('p', { class: 'small' }, 'Três salgados e três doces por semana, em lotes pequenos (cerca de 2–4 porções de cada). Ajuste conforme o estoque e a fome. Prepare sempre a semana que vai começar.'),
-      h('label', { class: 'field' }, 'Semana de consumo',
-        h('select', { onchange: (e) => { ui.freezerKey = e.target.value; render(); } },
-          sessions.map((s) => h('option', { value: s.key, selected: s.key === cur.key },
-            `Ciclo ${s.cycleIndex + 1} · Semana ${s.weekIndex + 1} · ${ddmm(s.from)} a ${ddmm(s.to)}`)))),
-      h('p', { class: 'pill' }, `Preparo: domingo, ${ddmm(cur.prep)} · por volta das 14h (flexível)`)),
-    h('h2', { class: 'section-title' }, '🥟 Salgados'),
-    h('ul', { class: 'tasks' }, group.savory.map(item)),
-    h('h2', { class: 'section-title' }, '🍫 Doces'),
-    h('ul', { class: 'tasks' }, group.sweet.map(item)),
+    stockSection,
+    h('section', { class: 'daynav' },
+      h('div', { class: 'row between' },
+        h('button', { class: 'icon-btn big', 'aria-label': 'Semana anterior', onclick: () => { ui.freezerKey = addDays(prep, -7); render(); } }, '‹'),
+        h('div', { class: 'center' },
+          h('div', { class: 'eyebrow' }, ci ? `Preparo · ciclo ${ci.cycleIndex + 1} · semana ${ci.weekIndex + 1}` : 'Preparo'),
+          h('h2', { class: 'date-title' }, `Domingo, ${ddmm(prep)}`),
+          h('div', { class: 'small muted' }, `para comer de ${ddmm(from)} a ${ddmm(to)}`)),
+        h('button', { class: 'icon-btn big', 'aria-label': 'Próxima semana', onclick: () => { ui.freezerKey = addDays(prep, 7); render(); } }, '›')),
+      h('div', { class: 'row center' }, h('button', { class: 'link-btn', onclick: () => { ui.freezerKey = defaultFreezerKey(todayLocal()); render(); } }, 'Semana atual'))),
+    h('p', { class: 'small' }, 'Escolha o que vai preparar. Depois de pronto, toque em "Guardar no freezer" para somar as porções ao estoque.'),
+    h('h2', { class: 'section-title' }, `🥟 Salgados e refeições (${savory.length})`),
+    savory.length ? h('ul', { class: 'tasks' }, savory.map(item)) : h('p', { class: 'small muted' }, 'Nenhum salgado no plano.'),
+    h('h2', { class: 'section-title' }, `🍫 Doces (${sweet.length})`),
+    sweet.length ? h('ul', { class: 'tasks' }, sweet.map(item)) : h('p', { class: 'small muted' }, 'Nenhum doce no plano.'),
+    h('form', { class: 'row wrap add-stock', id: 'plan-add', onsubmit: (ev) => {
+      ev.preventDefault();
+      const id = ev.target.rid.value;
+      if (!id) { toast('Escolha a receita.', true); return; }
+      if (plan.includes(id)) { toast('Essa receita já está no plano.'); return; }
+      setPlan([...plan, id]);
+    } },
+      recipeSelect('rid', (r) => !plan.includes(r.id), 'Adicionar receita ao plano…'),
+      h('button', { class: 'btn small', type: 'submit' }, '+ Adicionar')),
+    custom ? h('button', { class: 'link-btn', onclick: async () => {
+      if (!(await confirmDialog('Plano original', 'Voltar para as 3 receitas salgadas e 3 doces sugeridas para esta semana?', 'Voltar'))) return;
+      delete state.freezerPlans[prep]; save(); render();
+    } }, 'Voltar ao plano sugerido') : null,
+    h('p', { class: 'small muted' }, 'Quer uma receita nova aqui? Crie em Receitas > Nova receita e ela aparece na lista.'),
     h('section', { class: 'card c-cook small' },
       h('h3', null, 'Passo a passo'),
       h('ol', null,
-        h('li', null, 'Confira estoque, freezer e tempo antes de comprar.'),
+        h('li', null, 'Confira o que já tem no freezer antes de comprar.'),
         h('li', null, 'Prepare recheios comuns de frango e carne e deixe esfriar.'),
         h('li', null, 'Asse os salgados (menos os que congelam crus). Prepare os doces e porcione.'),
-        h('li', null, 'Etiquete com nome, data, porções e como aquecer. Marque aqui item por item.'),
-        h('li', null, 'Na véspera, veja se o lanche precisa descongelar na geladeira.'))),
+        h('li', null, 'Etiquete com nome e data e toque em "Guardar no freezer".'),
+        h('li', null, 'Na hora do lanche, toque em "Tirar 1 do freezer" na tela Hoje.'))),
     h('p', { class: 'note c-water small' }, FOOD_SAFETY),
   ];
 }
@@ -415,23 +548,25 @@ function renderFreezer() {
 // ---------------------------------------------------------------- RECEITAS
 function renderReceitas() {
   const q = norm(ui.recipeQuery.trim());
-  const groups = ['todos', 'salgado', 'doce', 'fresco', 'rapido', 'refeicao'];
-  const list = RECIPES.filter((r) => (ui.recipeGroup === 'todos' || r.group === ui.recipeGroup)
+  const groups = ['todos', 'minhas', 'salgado', 'doce', 'fresco', 'rapido', 'refeicao'];
+  const all = allRecipes();
+  const list = all.filter((r) => (ui.recipeGroup === 'todos' || (ui.recipeGroup === 'minhas' ? !BASE_IDS.has(r.id) : r.group === ui.recipeGroup))
     && (!q || norm(r.title + ' ' + r.ingredients.join(' ')).includes(q)));
   const results = h('ul', { class: 'recipe-list', id: 'recipe-results' }, list.map((r) => h('li', null,
     h('button', { class: 'recipe-card', onclick: () => openRecipes([r.id]) },
       h('strong', null, r.title),
-      h('span', { class: 'muted small' }, `${RECIPE_GROUP_LABEL[r.group]} · ${r.yieldText}`)))));
+      h('span', { class: 'muted small' }, [RECIPE_GROUP_LABEL[r.group], r.yieldText, !BASE_IDS.has(r.id) ? 'minha receita' : '', state.stock[r.id] ? `❄️ ${state.stock[r.id]} no freezer` : ''].filter(Boolean).join(' · '))))));
   if (!list.length) results.append(h('li', { class: 'muted' }, 'Nenhuma receita encontrada.'));
   return [
+    h('button', { class: 'btn primary full', onclick: () => recipeForm(null) }, '➕ Nova receita'),
     h('label', { class: 'field' }, 'Buscar receita',
       h('input', { type: 'search', id: 'recipe-search', placeholder: 'Ex.: frango, cookie, pao de queijo', value: ui.recipeQuery,
         oninput: (e) => { ui.recipeQuery = e.target.value; const pos = e.target.selectionStart; render(); const el = $('#recipe-search'); el.focus(); el.setSelectionRange(pos, pos); } })),
     h('div', { class: 'row wrap' }, groups.map((g) => h('button', {
       class: 'btn small' + (ui.recipeGroup === g ? ' sel' : ''), 'aria-pressed': ui.recipeGroup === g ? 'true' : 'false',
       onclick: () => { ui.recipeGroup = g; render(); },
-    }, g === 'todos' ? 'Todas' : RECIPE_GROUP_LABEL[g]))),
-    h('p', { class: 'muted small' }, `${list.length} de ${RECIPES.length} receitas`),
+    }, g === 'todos' ? 'Todas' : g === 'minhas' ? 'Minhas' : RECIPE_GROUP_LABEL[g]))),
+    h('p', { class: 'muted small' }, `${list.length} de ${all.length} receitas`),
     results,
   ];
 }
@@ -536,6 +671,128 @@ function renderCompras() {
         } }, '🗑'))))
       : h('p', { class: 'muted small' }, 'Nenhum gasto registrado neste ciclo. Campos vazios não contam como zero.'),
   ];
+}
+
+// ---------------------------------------------------------------- PESO
+function weightChart(sum) {
+  const pts = sum.entries;
+  if (pts.length < 2) return h('p', { class: 'small muted' }, 'O gráfico aparece a partir do segundo registro.');
+  const W = 340, H = 190, L = 40, R = 12, T = 14, B = 26;
+  const t0 = parseISO(pts[0].date), t1 = parseISO(pts[pts.length - 1].date);
+  const span = Math.max(1, t1 - t0);
+  const goal = Number(sum.goalPerMonth) > 0 ? Number(sum.goalPerMonth) : null;
+  const goalEnd = goal ? pts[0].kg - goal * (span / 30.44) : null;
+  const vals = pts.map((p) => p.kg).concat(goalEnd !== null ? [goalEnd] : []);
+  let lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
+  if (hi - lo < 2) { lo -= 1; hi += 1; }
+  const x = (d) => L + ((parseISO(d) - t0) / span) * (W - L - R);
+  const y = (kg) => T + ((hi - kg) / (hi - lo)) * (H - T - B);
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': `Peso de ${ddmm(pts[0].date)} a ${ddmm(pts[pts.length - 1].date)}: de ${fmtKg(pts[0].kg)} para ${fmtKg(pts[pts.length - 1].kg)}` });
+  const step = (hi - lo) > 8 ? 2 : 1;
+  for (let v = lo; v <= hi; v += step) {
+    svg.append(el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
+    const t = el('text', { x: L - 6, y: y(v) + 4, class: 'axis', 'text-anchor': 'end' }); t.textContent = String(v); svg.append(t);
+  }
+  [pts[0], pts[pts.length - 1]].forEach((p, i) => {
+    const t = el('text', { x: x(p.date), y: H - 6, class: 'axis', 'text-anchor': i ? 'end' : 'start' }); t.textContent = ddmm(p.date); svg.append(t);
+  });
+  if (goalEnd !== null) {
+    svg.append(el('line', { x1: x(pts[0].date), y1: y(pts[0].kg), x2: x(pts[pts.length - 1].date), y2: y(goalEnd), class: 'goal' }));
+    const t = el('text', { x: W - R, y: y(goalEnd) + 16, class: 'axis goal-label', 'text-anchor': 'end' }); t.textContent = 'ritmo da meta'; svg.append(t);
+  }
+  svg.append(el('polyline', { points: pts.map((p) => `${x(p.date)},${y(p.kg)}`).join(' '), class: 'line' }));
+  const tip = h('p', { class: 'chart-tip small', 'aria-live': 'polite' }, 'Toque num ponto para ver o valor.');
+  pts.forEach((p) => {
+    const g = el('g', { class: 'pt', tabindex: '0' });
+    g.append(el('circle', { cx: x(p.date), cy: y(p.kg), r: 14, class: 'hit' }));
+    g.append(el('circle', { cx: x(p.date), cy: y(p.kg), r: 4.5, class: 'dot' }));
+    const show = () => { tip.textContent = `${ddmm(p.date)}: ${fmtKg(p.kg)}${p.note ? ' · ' + p.note : ''}`; };
+    g.addEventListener('click', show); g.addEventListener('mouseenter', show); g.addEventListener('focus', show);
+    svg.append(g);
+  });
+  return h('div', null, svg, tip);
+}
+function parseISO(s) { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d) / 86400000; }
+
+function renderPeso() {
+  const w = state.weight;
+  const today = todayLocal();
+  const sum = weightSummary(w, today);
+  const goal = Number(w.goalPerMonth) > 0 ? Number(w.goalPerMonth) : null;
+  const nodes = [];
+
+  if (sum.current) {
+    const due = sum.nextDue && sum.nextDue <= today;
+    nodes.push(h('section', { class: 'card c-header weight-hero' },
+      h('div', { class: 'small muted' }, `Último registro · ${ddmm(sum.current.date)}`),
+      h('div', { class: 'hero-num' }, fmtKg(sum.current.kg)),
+      h('div', { class: 'grid2' },
+        h('div', null, h('div', { class: 'small muted' }, 'Desde o início'), h('strong', null, fmtKg(sum.totalChange, true))),
+        h('div', null, h('div', { class: 'small muted' }, 'Neste mês'),
+          h('strong', null, sum.monthChange === null ? '—' : fmtKg(sum.monthChange, true)),
+          goal ? h('div', { class: 'small muted' }, `meta: −${fmtKg(goal)}`) : null)),
+      sum.nextDue ? h('p', { class: 'small' }, due ? '⚖️ Já pode registrar o peso de novo.' : `Próxima pesagem sugerida: ${ddmm(sum.nextDue)}`) : null));
+  }
+
+  nodes.push(h('form', { class: 'card c-food expense-form', onsubmit: (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const kg = parseKg(f.kg.value);
+    if (Number.isNaN(kg)) { toast('Digite o peso em kg, por exemplo 68,4.', true); return; }
+    if (!isValidDate(f.data.value) || f.data.value > today) { toast('Escolha uma data até hoje.', true); return; }
+    const same = w.entries.find((e) => e.date === f.data.value);
+    if (same) { same.kg = kg; same.note = f.obs.value.trim().slice(0, 120); }
+    else w.entries.push({ id: newId('p'), date: f.data.value, kg, note: f.obs.value.trim().slice(0, 120) });
+    if (save(same ? 'Peso do dia atualizado.' : 'Peso registrado.')) render();
+  } },
+    h('h2', null, '⚖️ Registrar peso'),
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, 'Data', h('input', { type: 'date', name: 'data', required: true, value: today, max: today })),
+      h('label', { class: 'field' }, 'Peso (kg)', h('input', { type: 'text', name: 'kg', inputmode: 'decimal', placeholder: 'Ex.: 68,4', required: true }))),
+    h('label', { class: 'field' }, 'Observação (opcional)', h('input', { type: 'text', name: 'obs', maxlength: '120', placeholder: 'Ex.: de manhã, em jejum' })),
+    h('button', { class: 'btn primary', type: 'submit' }, 'Salvar')));
+
+  if (sum.entries.length) {
+    nodes.push(h('section', { class: 'card' }, h('h2', null, '📈 Evolução'), weightChart(sum)));
+  }
+
+  nodes.push(h('form', { class: 'card c-cook expense-form', onsubmit: (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const g = f.goal.value.trim() === '' ? null : Number(f.goal.value.replace(',', '.'));
+    if (g !== null && !(g > 0 && g <= 10)) { toast('Meta mensal entre 0,1 e 10 kg, ou deixe em branco.', true); return; }
+    const every = parseInt(f.every.value, 10);
+    if (!(every >= 1 && every <= 60)) { toast('Intervalo entre 1 e 60 dias.', true); return; }
+    state.weight = { ...w, goalPerMonth: g, everyDays: every, remind: f.remind ? f.remind.checked : !!w.remind };
+    if (save('Meta salva.')) render();
+  } },
+    h('h2', null, '🎯 Meta e frequência'),
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, 'Meta de perda por mês (kg)', h('input', { name: 'goal', type: 'text', inputmode: 'decimal', placeholder: 'Ex.: 2', value: goal === null ? '' : String(goal).replace('.', ',') })),
+      h('label', { class: 'field' }, 'Pesar a cada (dias)', h('input', { name: 'every', type: 'number', min: '1', max: '60', inputmode: 'numeric', value: String(w.everyDays || 7) }))),
+    NATIVE ? h('label', { class: 'radio' }, h('input', { type: 'checkbox', name: 'remind', checked: !!w.remind }), 'Avisar no dia da pesagem (7h)') : null,
+    goal && goal > 2 ? h('p', { class: 'note c-family small' }, 'Durante a amamentação, costuma-se recomendar perdas mais lentas, de até uns 2 kg por mês. Vale conversar com quem acompanha você.') : null,
+    h('p', { class: 'small muted' }, 'O peso varia de um dia para o outro (água, sono, ciclo). Olhe a tendência, não um número isolado. Os dados ficam só neste aparelho.'),
+    h('button', { class: 'btn primary', type: 'submit' }, 'Salvar meta')));
+
+  if (sum.entries.length) {
+    nodes.push(h('h2', { class: 'section-title' }, 'Registros'));
+    nodes.push(h('ul', { class: 'expense-list' }, [...sum.entries].reverse().map((e, i, arr) => {
+      const prev = arr[i + 1];
+      return h('li', null,
+        h('span', null, ddmm(e.date)),
+        h('span', { class: 'grow' }, e.note || ''),
+        prev ? h('span', { class: 'small muted' }, fmtKg(Math.round((e.kg - prev.kg) * 10) / 10, true)) : null,
+        h('strong', null, fmtKg(e.kg)),
+        h('button', { class: 'icon-btn', 'aria-label': `Apagar registro de ${ddmm(e.date)}`, onclick: async () => {
+          if (!(await confirmDialog('Apagar registro', `Apagar ${fmtKg(e.kg)} de ${ddmm(e.date)}?`, 'Apagar', true))) return;
+          state.weight.entries = state.weight.entries.filter((x) => x.id !== e.id); save(); render();
+        } }, '🗑'));
+    })));
+  }
+  return nodes;
 }
 
 // ---------------------------------------------------------------- DADOS
@@ -695,27 +952,40 @@ function renderDados() {
 }
 
 // ---------------------------------------------------------------- EDITAR DIA
-function editDay(date) {
+function applyOpsToList(list, task) {
+  // Mostra a nova atividade na posição em que ela vai entrar em cada dia.
+  const tm = task.trigger.kind === 'time' ? task.trigger.time : null;
+  const idx = tm ? list.findIndex((t) => t.trigger.kind === 'time' && t.trigger.time > tm) : list.findIndex((t) => t.id === 'descanso');
+  const out = list.slice();
+  if (idx < 0) out.push(task); else out.splice(idx, 0, task);
+  return out;
+}
+function editDay(date, initialScope = 'date') {
   const ci = cycleInfo(date, state.settings.startDate);
   if (!ci) return;
   const hasOverride = !!state.overrides[date];
-  let scope = 'date';
+  let scope = initialScope;
   let work = null;
   const loadWork = () => {
     const src = scope === 'date'
       ? tasksFor(state, date).tasks
       : (state.templates[ci.cycleDay] || seedDay(ci.cycleDay));
     work = JSON.parse(JSON.stringify(src));
+    ops = [];
   };
+  let ops = [];
   loadWork();
   let dirty = false;
+  const all = () => scope === 'all';
 
   const draw = () => {
     const body = h('div', null,
       h('fieldset', { class: 'scope' },
         h('legend', null, 'Onde aplicar a mudança?'),
         h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'scope', value: 'date', checked: scope === 'date', onchange: () => switchScope('date') }), `Somente nesta data (${ddmm(date)})`),
-        h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'scope', value: 'template', checked: scope === 'template', onchange: () => switchScope('template') }), `Repetir a cada 14 dias (dia ${ci.cycleDay + 1} do modelo, ${dowName(date).toLowerCase()} da semana ${ci.weekIndex + 1})`)),
+        h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'scope', value: 'template', checked: scope === 'template', onchange: () => switchScope('template') }), `Repetir a cada 14 dias (dia ${ci.cycleDay + 1} do modelo, ${dowName(date).toLowerCase()} da semana ${ci.weekIndex + 1})`),
+        h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'scope', value: 'all', checked: scope === 'all', onchange: () => switchScope('all') }), 'Em todos os dias da rotina')),
+      all() ? h('p', { class: 'note c-walk small' }, 'Adicionar, editar ou excluir aqui muda a atividade em todos os 14 dias do modelo (e em todas as semanas seguintes). Ao editar uma refeição, só o que você mudar é aplicado: o cardápio de cada dia continua. Dias com alteração própria não mudam.') : null,
       scope === 'template' && state.overrides[date]
         ? h('p', { class: 'note c-shop small' }, `Esta data (${ddmm(date)}) tem uma alteração própria, que continua valendo. O modelo vale para as próximas ocorrências.`) : null,
       h('ul', { class: 'edit-list' }, work.map((t, i) => h('li', { class: (CATEGORIES[t.category] || CATEGORIES.cook).cls },
@@ -724,14 +994,21 @@ function editDay(date) {
           h('strong', null, S(t.title)),
           t.description ? h('div', { class: 'small' }, S(t.description)) : null),
         h('div', { class: 'edit-actions' },
-          h('button', { class: 'icon-btn', 'aria-label': `Subir ${S(t.title)}`, disabled: i === 0, onclick: () => { [work[i - 1], work[i]] = [work[i], work[i - 1]]; dirty = true; draw(); } }, '↑'),
-          h('button', { class: 'icon-btn', 'aria-label': `Descer ${S(t.title)}`, disabled: i === work.length - 1, onclick: () => { [work[i + 1], work[i]] = [work[i], work[i + 1]]; dirty = true; draw(); } }, '↓'),
-          h('button', { class: 'icon-btn', 'aria-label': `Editar ${S(t.title)}`, onclick: () => taskForm(t, (nt) => { work[i] = nt; dirty = true; draw(); }) }, '✏️'),
+          h('button', { class: 'icon-btn', 'aria-label': `Subir ${S(t.title)}`, disabled: i === 0 || all(), onclick: () => { [work[i - 1], work[i]] = [work[i], work[i - 1]]; dirty = true; draw(); } }, '↑'),
+          h('button', { class: 'icon-btn', 'aria-label': `Descer ${S(t.title)}`, disabled: i === work.length - 1 || all(), onclick: () => { [work[i + 1], work[i]] = [work[i], work[i + 1]]; dirty = true; draw(); } }, '↓'),
+          h('button', { class: 'icon-btn', 'aria-label': `Editar ${S(t.title)}`, onclick: () => taskForm(t, (nt) => {
+            if (all()) { const patch = taskPatch(work[i], nt); if (Object.keys(patch).length) ops.push({ type: 'update', id: t.id, patch }); }
+            work[i] = nt; dirty = true; draw();
+          }) }, '✏️'),
           h('button', { class: 'icon-btn', 'aria-label': `Excluir ${S(t.title)}`, onclick: async () => {
             if (!(await confirmDialog('Excluir atividade', `Excluir "${S(t.title)}"?`, 'Excluir', true))) return;
+            if (all()) ops.push({ type: 'remove', id: t.id });
             work.splice(i, 1); dirty = true; draw();
           } }, '🗑'))))),
-      h('button', { class: 'btn full', onclick: () => taskForm(null, (nt) => { work.push(nt); dirty = true; draw(); }) }, '➕ Adicionar atividade'),
+      h('button', { class: 'btn full', onclick: () => taskForm(null, (nt) => {
+        if (all()) { ops.push({ type: 'add', task: nt }); work = applyOpsToList(work, nt); } else work.push(nt);
+        dirty = true; draw();
+      }) }, all() ? '➕ Adicionar atividade em todos os dias' : '➕ Adicionar atividade'),
       h('div', { class: 'row wrap' },
         scope === 'date' && state.overrides[date] ? h('button', { class: 'btn small ghost', onclick: async () => {
           if (!(await confirmDialog('Remover alteração', `Voltar ${ddmm(date)} para a programação do modelo?`, 'Remover alteração'))) return;
@@ -744,8 +1021,10 @@ function editDay(date) {
       h('div', { class: 'row end sticky-actions' },
         h('button', { class: 'btn ghost', onclick: () => closeModal() }, 'Cancelar'),
         h('button', { class: 'btn primary', onclick: () => {
-          if (scope === 'date') state.overrides[date] = work; else state.templates[ci.cycleDay] = work;
-          if (save(scope === 'date' ? `Salvo só para ${ddmm(date)}.` : 'Salvo no modelo de 14 dias.')) { closeModal(); render(); }
+          if (scope === 'date') state.overrides[date] = work;
+          else if (scope === 'template') state.templates[ci.cycleDay] = work;
+          else { if (!ops.length) { closeModal(); return; } applyOpsToAllDays(state, ops); }
+          if (save(scope === 'date' ? `Salvo só para ${ddmm(date)}.` : scope === 'template' ? 'Salvo no modelo de 14 dias.' : 'Salvo em todos os dias da rotina.')) { closeModal(); render(); }
         } }, 'Salvar')));
     openModal(`Editar ${dowName(date).toLowerCase()}, ${ddmm(date)}`, body, { wide: true });
   };
@@ -796,7 +1075,7 @@ function editDay(date) {
       h('label', { class: 'radio' }, h('input', { type: 'checkbox', name: 'reminder', checked: t.reminder !== false }), 'Avisar no horário (só no app Android, só para atividades com horário)'),
       h('details', { class: 'recipes-pick', open: sel.size > 0 },
         h('summary', null, `Receitas ligadas (${sel.size})`),
-        h('div', { class: 'pick-list' }, RECIPES.map((r) => h('label', { class: 'radio small' },
+        h('div', { class: 'pick-list' }, allRecipes().map((r) => h('label', { class: 'radio small' },
           h('input', { type: 'checkbox', checked: sel.has(r.id), onchange: (e) => { if (e.target.checked) sel.add(r.id); else sel.delete(r.id); } }),
           r.title)))),
       h('div', { class: 'row end sticky-actions' },
@@ -813,6 +1092,7 @@ const TABS = [
   ['freezer', '❄️', 'Freezer', renderFreezer],
   ['receitas', '📖', 'Receitas', renderReceitas],
   ['compras', '🛒', 'Compras', renderCompras],
+  ['peso', '⚖️', 'Peso', renderPeso],
   ['dados', '⚙️', 'Dados', renderDados],
 ];
 function go(tab) {

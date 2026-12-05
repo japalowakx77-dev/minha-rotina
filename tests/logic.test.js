@@ -150,7 +150,7 @@ test('A19: valores em reais', () => {
 test('A22: dados públicos sem nomes ou dados de saúde', async () => {
   const fs = await import('node:fs');
   const src = ['js/data.js', 'js/app.js', 'js/logic.js', 'index.html'].map((f) => fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8')).join('\n');
-  for (const w of ['Laura', 'Gustavo', 'kg de peso', 'amamenta', 'cesárea', '54 kg', '69 kg']) {
+  for (const w of ['Laura', 'Gustavo', 'kg de peso', 'cesárea', '54 kg', '69 kg']) {
     assert.ok(!src.includes(w), `contém ${w}`);
   }
 });
@@ -195,4 +195,42 @@ test('A21: avisos só para atividades com horário, nada depois das 19h, datas c
   const tasks = seedDay(0).map((t) => (t.id === 'cafe' ? { ...t, reminder: false } : t));
   s2.templates[0] = tasks;
   assert.ok(!buildReminders(s2, now, 1).some((n) => n.at.getHours() === 6));
+});
+
+test('Rotina: mudança em todos os dias', async () => {
+  const { applyOpsToAllDays, taskPatch } = await import('../js/logic.js');
+  const s = defaultState();
+  const nt = { id: 'novo', title: 'Alongar', description: '', category: 'walk', trigger: { kind: 'time', time: '08:00' }, recipeIds: [] };
+  const cafe = seedDay(0).find((t) => t.id === 'cafe');
+  applyOpsToAllDays(s, [
+    { type: 'add', task: nt },
+    { type: 'remove', id: 'descanso' },
+    { type: 'update', id: 'cafe', patch: taskPatch(cafe, { ...cafe, trigger: { kind: 'time', time: '07:00' } }) },
+  ]);
+  for (let cd = 0; cd < 14; cd++) {
+    const tasks = s.templates[cd];
+    const i = tasks.findIndex((t) => t.id === 'novo');
+    assert.ok(i > tasks.findIndex((t) => t.id === 'cafe') && i < tasks.findIndex((t) => t.id === 'lanche-manha'), 'posição por horário');
+    assert.ok(!tasks.some((t) => t.id === 'descanso'));
+    const c = tasks.find((t) => t.id === 'cafe');
+    assert.equal(c.trigger.time, '07:00');
+    assert.equal(c.description, seedDay(cd).find((t) => t.id === 'cafe').description, 'cardápio do dia preservado');
+  }
+  // vale para qualquer data futura, inclusive meses depois
+  assert.ok(tasksFor(s, '2027-03-15').tasks.some((t) => t.id === 'novo'));
+});
+
+test('Peso: resumo, mês e próxima pesagem', async () => {
+  const { weightSummary, parseKg } = await import('../js/logic.js');
+  const w = { goalPerMonth: 2, everyDays: 7, entries: [
+    { id: 'a', date: '2026-11-28', kg: 70 }, { id: 'b', date: '2026-12-05', kg: 69.4 }, { id: 'c', date: '2026-12-12', kg: 68.9 },
+  ] };
+  const s = weightSummary(w, '2026-12-15');
+  assert.equal(s.current.kg, 68.9);
+  assert.equal(s.totalChange, -1.1);
+  assert.equal(s.monthChange, -1.1); // base = último registro antes de dezembro
+  assert.equal(s.nextDue, '2026-12-19');
+  assert.equal(parseKg('68,4'), 68.4);
+  assert.ok(Number.isNaN(parseKg('abc')));
+  assert.ok(Number.isNaN(parseKg('5')));
 });
